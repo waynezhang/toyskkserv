@@ -68,7 +68,7 @@ pub const CandidateHandler = struct {
     }
 
     fn handle(self: CandidateHandler, io: std.Io, alloc: std.mem.Allocator, writer: *std.Io.Writer, line: []const u8) !void {
-        const cdd = self.dict_mgr.findCandidate(alloc, line);
+        const cdd = self.dict_mgr.findCandidate(line);
         if (cdd.len > 0) {
             return try resp.generateResponse(writer, line, cdd);
         }
