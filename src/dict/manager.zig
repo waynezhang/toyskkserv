@@ -1,40 +1,26 @@
 const std = @import("std");
 const log = @import("../utils/utils.zig").log;
-const btree = @import("btree_zig");
 const Location = @import("location.zig");
 const skk = @import("../skk/skk.zig");
-const Entry = @import("entry.zig");
+const Table = @import("table.zig");
 
 const Self = @This();
 
 allocator: std.mem.Allocator,
 io: std.Io,
-tree: *btree.Btree(Entry, void) = undefined,
-/// Owns every Entry in the tree, so a reload can free them all at once
-/// instead of one by one (which fragments the heap).
-arena: std.heap.ArenaAllocator,
+table: Table = .empty,
 
 pub fn init(io: std.Io, allocator: std.mem.Allocator) !Self {
-    var manager: @This() = undefined;
-    manager.allocator = allocator;
-    manager.io = io;
-    manager.arena = .init(allocator);
-
-    manager.tree = try allocator.create(btree.Btree(Entry, void));
-    manager.tree.* = btree.Btree(Entry, void).init(0, Entry.compare, null);
-
-    return manager;
+    return .{ .allocator = allocator, .io = io };
 }
 
 pub fn deinit(self: *Self) void {
-    self.tree.deinit();
-    self.arena.deinit();
-    self.allocator.destroy(self.tree);
+    self.table.deinit(self.allocator);
 }
 
 pub fn reloadLocations(self: *Self, locations: []const Location, dictionary_path: []const u8) !void {
-    self.tree.clear();
-    _ = self.arena.reset(.free_all);
+    // Free the old table first so a reload doesn't hold two tables at once.
+    self.table.deinit(self.allocator);
 
     const files = try Location.fileList(self.io, self.allocator, locations, dictionary_path);
     defer {
@@ -44,67 +30,32 @@ pub fn reloadLocations(self: *Self, locations: []const Location, dictionary_path
         self.allocator.free(files);
     }
 
-    try self.loadFiles(files);
+    self.table = try self.loadFiles(files);
 }
 
-pub fn findCandidate(self: *const Self, alloc: std.mem.Allocator, key: []const u8) []const u8 {
-    if (key.len == 0) {
-        return "";
-    }
-    const found = Entry.init(alloc, key, "") catch return "";
-    defer found.deinit(alloc);
-
-    if (self.tree.get(&found)) |ent| {
-        return ent.candidate();
-    }
-    return "";
+pub fn findCandidate(self: *const Self, key: []const u8) []const u8 {
+    return self.table.get(key) orelse "";
 }
 
+/// Returns up to `limit` + 1 keys starting with `key`, as "/k1/k2/".
 pub fn findCompletion(self: *const Self, alloc: std.mem.Allocator, key: []const u8, limit: u16) ![]const u8 {
     if (key.len == 0) {
         return alloc.dupe(u8, key);
     }
-    const Ctx = struct {
-        pivo_key: []const u8,
-        writer: *std.Io.Writer,
-        count: u16,
-        limit: u16,
-    };
-    const cb = struct {
-        fn iter(a: *Entry, context: ?*Ctx) bool {
-            if (std.mem.startsWith(u8, a.key(), context.?.pivo_key)) {
-                context.?.writer.writeByte('/') catch {
-                    return false;
-                };
-                _ = context.?.writer.write(a.key()) catch {
-                    return false;
-                };
-                context.?.count += 1;
-                if (context.?.count > context.?.limit) {
-                    return false;
-                }
-                return true;
-            }
-            return false;
-        }
-    };
 
     var allocating = std.Io.Writer.Allocating.init(alloc);
     defer allocating.deinit();
 
-    var ctx: Ctx = .{
-        .pivo_key = key,
-        .writer = &allocating.writer,
-        .count = 0,
-        .limit = limit,
-    };
-
-    const pivot = try Entry.init(alloc, key, "");
-    defer pivot.deinit(alloc);
-
-    _ = self.tree.ascend(Ctx, &ctx, &pivot, cb.iter);
-    if (ctx.count > 0) {
-        allocating.writer.writeByte('/') catch {};
+    var count: usize = 0;
+    var it = self.table.prefixIterator(key);
+    while (it.next()) |k| {
+        try allocating.writer.writeByte('/');
+        try allocating.writer.writeAll(k);
+        count += 1;
+        if (count > limit) break;
+    }
+    if (count > 0) {
+        try allocating.writer.writeByte('/');
     }
 
     return try allocating.toOwnedSlice();
@@ -133,9 +84,9 @@ test "DictManager" {
     };
     try mgr.reloadLocations(locations, path);
 
-    try std.testing.expectEqualStrings("", mgr.findCandidate(alloc, ""));
-    try std.testing.expectEqualStrings("/キロ/", mgr.findCandidate(alloc, "1024"));
-    try std.testing.expectEqualStrings("", mgr.findCandidate(alloc, "1000000"));
+    try std.testing.expectEqualStrings("", mgr.findCandidate(""));
+    try std.testing.expectEqualStrings("/キロ/", mgr.findCandidate("1024"));
+    try std.testing.expectEqualStrings("", mgr.findCandidate("1000000"));
 
     {
         const comp = try mgr.findCompletion(alloc, "", 100);
@@ -150,18 +101,21 @@ test "DictManager" {
 
     // reload
     try mgr.reloadLocations(&[_]Location{}, path);
-    try std.testing.expectEqualStrings("", mgr.findCandidate(alloc, "1024"));
+    try std.testing.expectEqualStrings("", mgr.findCandidate("1024"));
 
     try mgr.reloadLocations(locations, path);
-    try std.testing.expectEqualStrings("/キロ/", mgr.findCandidate(alloc, "1024"));
+    try std.testing.expectEqualStrings("/キロ/", mgr.findCandidate("1024"));
 }
 
-fn loadFiles(self: *Self, filenames: []const []const u8) !void {
+fn loadFiles(self: *Self, filenames: []const []const u8) !Table {
     log.info("Start loading dictionaries", .{});
+
+    var builder = Table.Builder.init(self.allocator);
+    defer builder.deinit();
 
     var loaded: i16 = 0;
     for (filenames) |filename| {
-        loadFile(self.io, self.arena.allocator(), self.allocator, self.tree, filename) catch |err| {
+        loadFile(self.io, &builder, filename) catch |err| {
             log.err("Failed to open file {s} due to {}", .{ filename, err });
             continue;
         };
@@ -169,10 +123,12 @@ fn loadFiles(self: *Self, filenames: []const []const u8) !void {
         loaded += 1;
     }
 
-    log.info("Loaded {d}/{d} dictionaries, {d} entries", .{ loaded, filenames.len, self.tree.count() });
+    const table = try builder.finish();
+    log.info("Loaded {d}/{d} dictionaries, {d} entries", .{ loaded, filenames.len, table.count() });
+    return table;
 }
 
-fn loadFile(io: std.Io, entry_alloc: std.mem.Allocator, tmp_alloc: std.mem.Allocator, tree: *btree.Btree(Entry, void), filename: []const u8) !void {
+fn loadFile(io: std.Io, builder: *Table.Builder, filename: []const u8) !void {
     log.debug("Processing file {s}", .{std.fs.path.basename(filename)});
 
     var line_buf: [4096]u8 = @splat(0);
@@ -182,66 +138,8 @@ fn loadFile(io: std.Io, entry_alloc: std.mem.Allocator, tmp_alloc: std.mem.Alloc
     defer ite.deinit();
 
     while (try ite.next(&conv_buf)) |pair| {
-        processLine(entry_alloc, tmp_alloc, tree, pair.key, pair.candidate) catch |err| {
+        builder.add(pair.key, pair.candidate) catch |err| {
             log.err("Failed to process line {s} due to {}", .{ pair.key, err });
         };
-    }
-}
-
-/// `entry_alloc` owns the entries stored in the tree (the manager's arena);
-/// `tmp_alloc` is used for scratch buffers freed before returning.
-fn processLine(entry_alloc: std.mem.Allocator, tmp_alloc: std.mem.Allocator, tree: *btree.Btree(Entry, void), key: []const u8, candidate: []const u8) !void {
-    const found: Entry = try Entry.init(tmp_alloc, key, "");
-    defer found.deinit(tmp_alloc);
-
-    const new_ent = if (tree.get(&found)) |ent| blk: {
-        const new_cdd = try std.mem.concat(tmp_alloc, u8, &[_][]const u8{
-            ent.candidate(),
-            candidate[1..],
-        });
-        defer tmp_alloc.free(new_cdd);
-
-        // If this fails the existing entry stays in the tree untouched.
-        break :blk try Entry.init(entry_alloc, key, new_cdd);
-    } else try Entry.init(entry_alloc, key, candidate);
-
-    // Replaces the old entry if there was one; its memory belongs to the arena.
-    _ = tree.set(&new_ent);
-    if (tree.oom()) return error.OutOfMemory;
-}
-
-test "processLine" {
-    const alloc = std.testing.allocator;
-    var arena: std.heap.ArenaAllocator = .init(alloc);
-    defer arena.deinit();
-    var tree = btree.Btree(Entry, void).init(0, Entry.compare, null);
-    defer tree.deinit();
-
-    {
-        try processLine(arena.allocator(), alloc, &tree, "test", "/abc/");
-
-        var found = try Entry.init(alloc, "test", "");
-        defer found.deinit(alloc);
-
-        const ret = tree.get(&found);
-        try std.testing.expectEqualStrings("/abc/", ret.?.candidate());
-    }
-    {
-        try processLine(arena.allocator(), alloc, &tree, "test2", "/123/");
-
-        var found = try Entry.init(alloc, "test2", "");
-        defer found.deinit(alloc);
-
-        const ret = tree.get(&found);
-        try std.testing.expectEqualStrings("/123/", ret.?.candidate());
-    }
-    {
-        try processLine(arena.allocator(), alloc, &tree, "test", "/def/");
-
-        var found = try Entry.init(alloc, "test", "");
-        defer found.deinit(alloc);
-
-        const ret = tree.get(&found);
-        try std.testing.expectEqualStrings("/abc/def/", ret.?.candidate());
     }
 }

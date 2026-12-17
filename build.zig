@@ -11,10 +11,6 @@ pub fn build(b: *std.Build) void {
             .name = "euc_jis_2004_zig",
             .module = "euc-jis-2004",
         },
-        .{
-            .name = "btree_zig",
-            .module = "btree_c_zig",
-        },
     };
     const test_deps = &[_]Dep{};
 

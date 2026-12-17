@@ -1,8 +1,8 @@
 comptime {
     _ = @import("config.zig");
-    _ = @import("dict/entry.zig");
     _ = @import("dict/location.zig");
     _ = @import("dict/manager.zig");
+    _ = @import("dict/table.zig");
     _ = @import("server/google_api.zig");
     _ = @import("server/handlers.zig");
     _ = @import("server/response.zig");
