@@ -1,3 +1,10 @@
+## v1.0.8 (2026-12-17)
+
+### Refactor
+
+- replace the B-tree dictionary with a packed sorted table ([a351f8d](https://github.com/waynezhang/toyskkserv/commit/a351f8d8a95895729bce82a952cd10dd93d9215e))
+
+
 ## v1.0.7 (2026-11-10)
 
 ### Refactor
