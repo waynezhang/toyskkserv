@@ -1,8 +1,41 @@
 const std = @import("std");
 const utils = @import("../utils/utils.zig");
 
+/// Upper bound for a Google request. It must stay below the SKK client's read
+/// timeout, otherwise the client gives up on the connection before we answer.
+pub const request_timeout: std.Io.Duration = .fromMilliseconds(1000);
+
 /// Caller owns the memory
 pub fn transliterateRequest(io: std.Io, allocator: std.mem.Allocator, key: []const u8) ![]const u8 {
+    return transliterateRequestTimeout(io, allocator, key, request_timeout);
+}
+
+fn transliterateRequestTimeout(io: std.Io, allocator: std.mem.Allocator, key: []const u8, timeout: std.Io.Duration) ![]const u8 {
+    // std.http.Client has no working timeout, so race the request against a timer.
+    const Result = union(enum) {
+        fetched: @typeInfo(@TypeOf(fetchCandidates)).@"fn".return_type.?,
+        timed_out: std.Io.Cancelable!void,
+    };
+    var buf: [2]Result = undefined;
+    var select = std.Io.Select(Result).init(io, &buf);
+    defer while (select.cancel()) |r| switch (r) {
+        .fetched => |res| if (res) |s| allocator.free(s) else |_| {},
+        .timed_out => {},
+    };
+
+    try select.concurrent(.fetched, fetchCandidates, .{ io, allocator, key });
+    try select.concurrent(.timed_out, std.Io.sleep, .{ io, timeout, .awake });
+
+    return switch (try select.await()) {
+        .fetched => |res| res,
+        .timed_out => {
+            utils.log.info("Google request timed out after {f}", .{timeout});
+            return error.Timeout;
+        },
+    };
+}
+
+fn fetchCandidates(io: std.Io, allocator: std.mem.Allocator, key: []const u8) ![]const u8 {
     const encoded = try utils.net.encodeQueryComponentAlloc(allocator, key);
     defer allocator.free(encoded);
 
@@ -118,6 +151,11 @@ test "test ちば" {
         try std.testing.expect(found);
     }
     try std.testing.expectEqual(expected.len, count);
+}
+
+test "test timeout" {
+    const err = transliterateRequestTimeout(std.testing.io, std.testing.allocator, "ちば", .fromNanoseconds(1));
+    try std.testing.expectError(error.Timeout, err);
 }
 
 test "test empty" {
