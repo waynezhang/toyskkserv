@@ -1,3 +1,14 @@
+## v1.0.9 (2026-12-18)
+
+### Fix
+
+- time out Google fallback requests after 1s ([6087929](https://github.com/waynezhang/toyskkserv/commit/6087929dff6c90312593a50ff95177977ca7d5e6))
+
+### Refactor
+
+- drop the parg and temp dependencies ([683f503](https://github.com/waynezhang/toyskkserv/commit/683f5033fe5c7f2a88e716320e7343d2e9021d68))
+
+
 ## v1.0.8 (2026-12-17)
 
 ### Refactor
