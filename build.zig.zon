@@ -4,14 +4,6 @@
     .fingerprint = 0xee4533edf56159fb,
     .minimum_zig_version = "0.17.0",
     .dependencies = .{
-        .temp = .{
-            .url = "git+https://github.com/abhinav/temp.zig#33bcbd0445030c0e3cd0e4fe41e50f0ba171d48e",
-            .hash = "temp-0.4.0-Ogl1FV-IAACCZMaf9pm3rwirF6Qi5BUTu_aVVSWENhUU",
-        },
-        .parg = .{
-            .url = "git+https://github.com/judofyr/parg#8c4af60afdb3ad211ad12cd329c2859f8593af19",
-            .hash = "parg-0.0.0-dOPWZENZAAAAyp9Lz-4zKPZ8PD7DEwUCEsiw6Y1UR_bA",
-        },
         .euc_jis_2004_zig = .{
             .url = "git+https://github.com/waynezhang/euc-jis-2004-zig#809629dfc27fb37bfd48112ec23c2331c8b9220f",
             .hash = "euc_jis_2004_zig-0.0.3-M5nQCs60BgC5D1d3GBOIqlkPGS-WAKvAPtBXJJIyFq21",

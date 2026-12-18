@@ -1,5 +1,6 @@
 comptime {
     _ = @import("config.zig");
+    _ = @import("main.zig");
     _ = @import("dict/location.zig");
     _ = @import("dict/manager.zig");
     _ = @import("dict/table.zig");

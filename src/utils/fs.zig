@@ -1,6 +1,5 @@
 const std = @import("std");
 const builtin = @import("builtin");
-const temp = @import("temp");
 
 /// Home directory, set once at startup from the HOME environment variable.
 pub var home_dir: ?[]const u8 = null;
@@ -13,37 +12,70 @@ fn homeDir() ![]const u8 {
     return error.EnvironmentVariableMissing;
 }
 
+/// A scratch file in its own temporary directory. The directory is created
+/// inside `parent_dir`, so files can later be renamed next to it (a rename
+/// can't cross filesystems, e.g. from a tmpfs /tmp).
 pub const TmpFile = struct {
     path: []const u8,
-    dirPath: [:0]const u8,
-    tmpDir: temp.TempDir,
+    dirPath: []const u8,
 
     pub fn deinit(self: *TmpFile, io: std.Io, alloc: std.mem.Allocator) void {
+        std.Io.Dir.cwd().deleteTree(io, self.dirPath) catch {};
         alloc.free(self.path);
         alloc.free(self.dirPath);
-        self.tmpDir.deinit(io);
     }
 };
 
-pub fn GetTmpFile(io: std.Io, alloc: std.mem.Allocator) !TmpFile {
-    var tmp_dir = try temp.create_dir(alloc, io, "toyskkserv-tmp-*");
-    errdefer tmp_dir.deinit(io);
+/// `parent_dir` must be an absolute path to an existing directory.
+pub fn GetTmpFile(io: std.Io, alloc: std.mem.Allocator, parent_dir: []const u8) !TmpFile {
+    const dir_path = while (true) {
+        var bytes: [8]u8 = undefined;
+        io.random(&bytes);
+        const name = try std.fmt.allocPrint(alloc, ".toyskkserv-tmp-{x}", .{&bytes});
+        defer alloc.free(name);
 
-    var dir = try tmp_dir.open(io, .{});
-    defer dir.close(io);
-
-    const dir_path = try dir.realPathFileAlloc(io, ".", alloc);
-    errdefer alloc.free(dir_path);
-
-    const path = try std.fs.path.join(alloc, &[_][]const u8{
-        dir_path,
-        "tmp-file",
-    });
-    return TmpFile{
-        .path = path,
-        .dirPath = dir_path,
-        .tmpDir = tmp_dir,
+        const candidate = try std.fs.path.join(alloc, &.{ parent_dir, name });
+        std.Io.Dir.cwd().createDir(io, candidate, .default_dir) catch |err| {
+            alloc.free(candidate);
+            if (err == error.PathAlreadyExists) continue;
+            return err;
+        };
+        break candidate;
     };
+    errdefer {
+        std.Io.Dir.cwd().deleteTree(io, dir_path) catch {};
+        alloc.free(dir_path);
+    }
+
+    const path = try std.fs.path.join(alloc, &.{ dir_path, "tmp-file" });
+    return .{ .path = path, .dirPath = dir_path };
+}
+
+test "GetTmpFile" {
+    const alloc = std.testing.allocator;
+    const io = std.testing.io;
+
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const parent = try tmp.dir.realPathFileAlloc(io, ".", alloc);
+    defer alloc.free(parent);
+
+    var a = try GetTmpFile(io, alloc, parent);
+    var b = try GetTmpFile(io, alloc, parent);
+    defer b.deinit(io, alloc);
+
+    try std.testing.expectEqualStrings(parent, std.fs.path.dirname(a.dirPath).?);
+    try std.testing.expect(!std.mem.eql(u8, a.dirPath, b.dirPath));
+    try std.testing.expect(isExisting(io, a.dirPath));
+
+    // The file itself is not created, only its directory.
+    var f = try std.Io.Dir.cwd().createFile(io, a.path, .{});
+    f.close(io);
+
+    const dir_path = try alloc.dupe(u8, a.dirPath);
+    defer alloc.free(dir_path);
+    a.deinit(io, alloc);
+    try std.testing.expect(!isExisting(io, dir_path));
 }
 
 /// Check if a file or directory is existing or not.
