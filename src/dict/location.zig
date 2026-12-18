@@ -112,7 +112,7 @@ pub fn downloadDicts(
     };
 
     for (locations) |loc| {
-        var dsm = DownloadSM.init(loc, base_path, force_download);
+        var dsm = DownloadSM.init(loc, abs_base_path, force_download);
         while (dsm.state != .Finsihed) {
             dsm.do(io, alloc) catch {
                 log.err("Failed to download {s}", .{loc.url});
@@ -230,7 +230,7 @@ const DownloadSM = struct {
                 }
                 defer self.state = .WaitForDowload;
 
-                self.tmp_file = try utils.fs.GetTmpFile(io, alloc);
+                self.tmp_file = try utils.fs.GetTmpFile(io, alloc, self.base_path);
                 return;
             },
             .WaitForDowload => {

@@ -1,6 +1,5 @@
 const std = @import("std");
 const builtin = @import("builtin");
-const pargs = @import("parg");
 const log = @import("utils/utils.zig").log;
 const version = @import("version.zig");
 const cmd = @import("cmd/cmd.zig");
@@ -17,36 +16,67 @@ pub fn main(init: std.process.Init) !void {
     log.init(io);
     fs.home_dir = init.environ_map.get("HOME");
 
-    var verbose = false;
-    var cmd_str: ?[]const u8 = null;
+    var args = try init.minimal.args.iterateAllocator(init.gpa);
+    defer args.deinit();
+    _ = args.skip(); // skip executable name
+    const parsed = parseArgs(&args);
 
-    var p = try pargs.parseProcess(init, .{});
-    defer p.deinit();
-    _ = p.nextValue(); // skip executable name
+    if (parsed.verbose) log.setLevel(.debug);
 
-    while (p.next()) |token| {
-        switch (token) {
-            .flag => |flag| {
-                if (flag.isLong("verbose") or flag.isShort("v")) {
-                    verbose = true;
-                } else if (flag.isLong("help") or flag.isShort("h")) {
-                    cmd_str = "help";
-                }
-            },
-            .arg => |val| {
-                if (cmd_str == null)
-                    cmd_str = val;
-            },
-            .unexpected_value => @panic("Invalid argumnts"),
-        }
-    }
-
-    if (verbose) log.setLevel(.debug);
-
-    const fallback = cmd_str orelse "help";
+    const fallback = parsed.cmd orelse "help";
     runCmd(fallback, io, alloc) catch |err| {
         log.err("Failed to {s} due to {s}", .{ fallback, @errorName(err) });
     };
+}
+
+const Args = struct {
+    cmd: ?[]const u8 = null,
+    verbose: bool = false,
+};
+
+/// Takes the first non-flag argument as the command. `-v`/`--verbose` turns on
+/// debug logging; `-h`/`--help` or any unknown flag shows the help.
+fn parseArgs(it: anytype) Args {
+    var args: Args = .{};
+    var help = false;
+    while (it.next()) |arg| {
+        if (std.mem.eql(u8, arg, "-v") or std.mem.eql(u8, arg, "--verbose")) {
+            args.verbose = true;
+        } else if (std.mem.startsWith(u8, arg, "-")) {
+            help = true;
+        } else if (args.cmd == null) {
+            args.cmd = arg;
+        }
+    }
+    if (help) args.cmd = "help";
+    return args;
+}
+
+test "parseArgs" {
+    const SliceIterator = struct {
+        items: []const []const u8,
+        i: usize = 0,
+        fn next(self: *@This()) ?[]const u8 {
+            if (self.i >= self.items.len) return null;
+            defer self.i += 1;
+            return self.items[self.i];
+        }
+    };
+    const cases = [_]struct { in: []const []const u8, cmd: ?[]const u8, verbose: bool }{
+        .{ .in = &.{}, .cmd = null, .verbose = false },
+        .{ .in = &.{"serve"}, .cmd = "serve", .verbose = false },
+        .{ .in = &.{ "serve", "-v" }, .cmd = "serve", .verbose = true },
+        .{ .in = &.{ "--verbose", "update", "extra" }, .cmd = "update", .verbose = true },
+        .{ .in = &.{ "serve", "--help" }, .cmd = "help", .verbose = false },
+        .{ .in = &.{"-h"}, .cmd = "help", .verbose = false },
+        .{ .in = &.{ "serve", "-x" }, .cmd = "help", .verbose = false },
+    };
+    for (cases) |c| {
+        var it: SliceIterator = .{ .items = c.in };
+        const got = parseArgs(&it);
+        if (c.cmd) |want| try std.testing.expectEqualStrings(want, got.cmd.?) else try std.testing.expect(got.cmd == null);
+        try std.testing.expectEqual(c.verbose, got.verbose);
+    }
 }
 
 fn runCmd(c: []const u8, io: std.Io, alloc: std.mem.Allocator) !void {

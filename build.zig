@@ -5,8 +5,6 @@ pub fn build(b: *std.Build) void {
     const optimize = b.standardOptimizeOption(.{});
     const name = "toyskkserv";
     const deps = &[_]Dep{
-        .{ .name = "temp" },
-        .{ .name = "parg" },
         .{
             .name = "euc_jis_2004_zig",
             .module = "euc-jis-2004",
